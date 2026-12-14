@@ -755,3 +755,266 @@ gate and stretching its window to 12:00 (−0.23 R per trade, 261 trades / 34 da
 a QQQ-above-its-VWAP filter on the gap-fill entry (no improvement).
 
 **How we'll know:** the H19 row. Judge on sessions after 2026-11-27 only.
+
+---
+
+<!-- Entries below came from the local research branch (2026-10-27 .. 2026-11-18), merged 2026-12-13. -->
+
+### 2026-10-27 — live fill accounting made honest (no entry/score change)
+**What changed** (`TradeRepository.mark`; at the time also the SQLite `store.mark_trades`, since retired):
+1. A stop now closes at the price actually seen when that is below the stop
+   (`min(price, stop)`), instead of exactly at the stop. A gap down used to be booked
+   as if the stop had filled perfectly.
+2. A confirmed-breakout pending order whose price falls *below the stop* is now booked as
+   **filled at the entry, then stopped** (`stop_hit`, exit = price seen), not
+   `cancelled` with no loss. To get below the stop, price first fell through the
+   entry, so a real buy-limit would have filled on the way down.
+**Why:** a 2019–2026 replay of the bots on the S&P 500 as of 2019 (439 stocks,
+`scripts/bots_sp2019.py --honest`) showed these two rules flattered results:
+~2,100 gap-through stops cost ~2.3% more each in reality, ~430 "free cancels" were
+real losses. Average trade +0.40% → +0.17%; pooled total +219% → +51% (B&H +176%,
+before dividends). **Live paper P&L recorded before 2026-10-27 is optimistic** on
+these two counts — don't compare it 1:1 with later rows.
+**How we'll know:** stop_hit rows now show exit_price ≤ stop; `cancelled` should only
+appear for "break never came" / "ran away, never retested" / manual cancels.
+Tests updated: `test_virtualbook.py` (collapse → stop_hit; new gap test),
+`test_store_v5.py::test_mark_trades_baseline_unchanged` (exit = price seen).
+Not changed: `papertrade.py` alert scoring (daily bars without the open; stop still
+scored at the stop price).
+
+## 2026-10-28 — B-only live paper bot (separate from the app bots; no change to the app algorithm)
+
+- What: `scripts/live_b.py` runs "B only, let it run, pick calmest" live on daily bars, $100K,
+  from 2026-10-27. Its engine reproduces the backtest's 954 trades exactly (selftest).
+- How we'll know: compare its equity with SPY and with the backtest's expectation (~+18%/yr,
+  worst drop ~-25 to -35%). Judge after 3+ months / 50+ closed trades, not week by week.
+- Per-trade features vs account result (see IDEAS.md 2026-10-28): a feature that raises the
+  average trade can still lower the account if it raises the swings. Test pick rules in the
+  pool, not only per trade. Calm ordering is a risk control, not an entry edge.
+
+## 2026-10-28 — Grade filter + concentration beats filling 10 slots (live as "Rebound Select")
+
+- A 3-point grade on B signals (deep under 200d, quiet volume, market not overheated) sorts
+  trades from -5% to +6..8% avg in both periods. Used as a filter with the cash split over
+  fewer picks (max 33%), the account backtest is +569% vs +287% for plain Rebound.
+- Using the same grade only as a pick ORDER (still filling 10 slots) did not help (+207%):
+  the gain comes from skipping weak signals and sitting in cash, not from ordering.
+- Risk of hindsight in the feature choice; the live account is the real test. Judge after
+  ~30 closed trades (grade-3 signals are rare: ~5 per 30 trading days lately).
+
+## 2026-10-28 — Grading all strategies, train-only (scripts/grade_study.py)
+Grade points picked on 2019–23 only; 2024–26 untouched. Lessons: (1) market-state conditions
+(SPY far under 200d, SPY 20d return) can look hugely significant per trade but come from a few
+crash/rally weeks — require the point to fire every year and use day-level t-stats; (2) the hand
+grade behind Rebound Select had hindsight; the fair version of the B grade still helps
+(+3.6%/trade vs +1.1% in 2024–26) but the account gain is smaller; (3) no other signal's graded
+version clearly beats graded B. Do not re-run grade searches and pick by 2024–26 results.
+
+## 2026-10-28 — Crash brakes (scripts/brake_study.py)
+Pausing new buys fixes fast crashes but not slow multi-month drawdowns, and its effect on total
+return swings wildly between near-identical strategies (it skips whichever trades land in the
+pause). Judge any risk rule episode by episode across all drops, not by total return or one crash.
+
+## 2026-10-29 — Danger-based sizing (scripts/sizing_study.py)
+Buying smaller in "dangerous" markets reliably shrinks drops but costs long-term profit on 2 of 3
+Rebound versions; the rebound edge is biggest exactly in scary markets. User prefers profit over
+smoother drops, so no risk rule is adopted. Don't retry pause/size rules without a new idea.
+
+## 2026-10-29 — Backtest verification
+Independent re-implementation matches the pool/run_trade results to 0.2%. Known flaws to keep in
+mind: survivorship (60 of 505 2019 members missing), 3 wrong-company tickers (BBT, IR, AIV), and
+cost sensitivity of high-turnover variants (Rebound loses ~1/3 of its profit at 20 bps/side;
+Rebound Select ~1/5).
+
+## 2026-10-29 — Cap per stock: 50% kept, 100% only watched (6th paper bot)
+With realistic costs, all-in (max 100% per stock) adds ~2.3%/yr over max 50% but the worst drop
+goes from -31% to -50%, and the backtest can't show the full gap risk (missing collapsed stocks).
+70% gives the same as 50%. The user chose to play safer at the start: 50% is the main version,
+"Rebound Select 100" runs on paper to compare. `live_bots init --day` can back-start a new bot
+at an earlier close so all bots share a start. Full state of the research: RESEARCH_SUMMARY.md.
+
+## 2026-10-29 — Swapping holdings (scripts/swap_study.py)
+Making room for a new grade-3 signal works only by selling a holding that is currently losing;
+selling winners for a "better score" loses money even when the score is meaningful. A random
+score with the losing-only rule already captures most of the gain, so credit the rule, not the
+score. ~6 swaps a year: treat the +666% -> +888% (50% cap) as promising, not proven.
+
+## 2026-10-30 — Swaps don't rescue the 10-slot Rebound
+In a 10-slot account full of ordinary B trades, swapping the weakest holding for a better-scored
+new signal churns (hundreds of swaps) and lowers profit or raises the drop; no score passed both
+periods. Swaps only help in the concentrated grade-3 account, where they are rare (~6/yr).
+
+## 2026-10-30 — Pair / peer confirmation (scripts/pair_study.py, pair_account.py)
+Pair-specific relationships between stocks do not repeat (train-vs-test rank corr ~0.0 over
+177K pairs) — same lesson as per-stock signal profiles. "Peers also rebounded" mostly measures a
+market-wide rebound (random-peer control shows the same in 2019–23). Group-rebound signals do run
+further per trade, but wider exits based on it only win in 2024–26; do not re-try exit widening
+without a train-period win.
+
+## 2026-10-30 — Open pair search (scripts/pair_search.py): closed
+Two independent splits (2019–23/2024–26 and 2020–24/2025–26), two pair types, ~190K pairs each:
+pairs picked in the learning period perform like random pairs afterwards. With ~10 events per pair,
+strong-looking pairs are expected by chance. Don't search single pairs again; only groups/market-
+wide features have enough events.
+
+## 2026-10-30 — Moving-average length (scripts/sma_study.py, sma_others.py)
+Measuring "how deep" against short averages (20–60 days) fits 2019–21's crash rebounds and fails
+2024–26 — keep depth vs the 200-day avg. The B signal's own trend filter can be shorter (75–100d)
+with a small, consistent gain for the grade-3 bots, but not for plain Rebound. Picked with sight
+of the test years: confirm on live/paper data before changing any bot.
+
+## 2026-11-01 — Other markets: the rebound edge does not transfer (scripts/world_study.py)
+Unchanged rules on Tel Aviv (TA-125), Seoul (KOSPI top 110) and Europe (7 indexes, ~240 stocks),
+2017–19 member lists: Select 50 +85% / +26% / +1% vs buy & hold +224% / +145% / +165%; the plain
+rebound signal's average trade is about zero outside the US (US +1.35%). The US result should be
+treated as possibly market- and period-specific. Any new rule must now also be checked on these
+markets (cheap: data is saved in data/world/) before being believed.
+
+## 2026-11-01 — Why the US result doesn't carry over (scripts/us_gap_study.py)
+Two more clean tests: S&P 500 Jan-2010 list traded 2010–18 (a period no rule was chosen on):
+Select 50 +7% vs buy & hold +198%; S&P 400 mid caps 2019–26: +124% vs +177%. The raw signal's
+edge exists only in the US in 2019–26 (large and mid caps alike), so it is a period effect; the
+grade-3/50% layer then turns that edge into big numbers on the S&P 500 only, through ~10 trades
+(91% of the dollar profit). Conclusion: the backtest numbers were inflated by choosing rules on the
+same 2019–26 S&P 500 data we judged them on. Judge any new rule on all six sets (us, sp400,
+sp2010, ta, kospi, europe) before believing it.
+
+## 2026-11-01 — Every live bot on the six data sets (scripts/world_more.py)
+Added Dip & Rebound (A|B, 10 slots, A first; `first=` option in sma_study.simulate) and Select 50
+Wide (group peers from each market's own stocks) to the out-of-sample test. Checks: Dip & Rebound
+= the live bot exactly (+199.6%, 1,288 trades, no slip); Wide reproduces +806%. Result: outside the
+S&P 500 2019–26, no bot beats buy & hold except Select 33% on mid caps (+279% vs +177%, −47% drop).
+The bots that won most at home (Swap, Wide, Select 100) are mostly worse abroad = more fitted.
+Dip & Rebound is steadiest but trails buy & hold everywhere (US +130% with realistic costs).
+Original not run abroad (app engine ~0.07 s per stock-day, ~15 h). Report: reports/world_more.md.
+
+## 2026-11-01 — Luck test and nervous markets (scripts/luck_regime_study.py)
+200 random runs per bot/market (random stocks on the same days, or random days), same exits,
+sizing, costs. Select 50 and Rebound beat 100% of random runs only on the S&P 500 2019–26; Select 50
+is within luck elsewhere (Europe worse), plain Rebound worse than random abroad and in 2010–18.
+Random buying with our exits trails buy & hold everywhere. Consistent in all six sets: signals pay
+when the local index is below its 200d avg and lose (or ~0) when above. Trading only then still
+trails buy & hold (idle cash). Open: market-by-default + rebound overlay when the index < 200d.
+Report: reports/luck_regime_study.md.
+
+## 2026-11-03 — Momentum holds up on the S&P (scripts/momentum_study.py, momentum_grid.py)
+- Top 20 by 12-month return (skip 1 month), monthly: +360% vs SPY +243%, both halves ahead
+  (+114% / +114% vs +108% / +65%). Fixed textbook settings, no tuning.
+- 48-setting grid, chosen on 2019–23: the pick (top 10, 9 months, quarterly) did +118% on
+  2024–26; 31/48 settings beat SPY in both halves. Robust, unlike the rebound grid.
+- Fund/momentum + rebounds only when the index < 200d: small gains with plain Rebound
+  (+278% / +297%); Select versions higher but use the US-fitted grade.
+- Not yet tested abroad. How we'll know: beats each market's buy & hold with settings fixed now.
+- 3b grid (momentum + Select 50, 64 settings): big US totals (up to +1353%) but the 2019–23 pick
+  fell to +85% on 2024–26 (31st percentile). Momentum part is robust; the Select part is the fitted one.
+
+## 2026-11-03 — Momentum beats buy & hold on all six data sets (scripts/momentum_world.py)
+- Versions fixed from US data only, before the test. Momentum 10 / 9 months / monthly: +739, +956,
+  +313, +888, +216, +304% vs buy & hold +216, +177, +198, +224, +145, +165%. Textbook also wins all six.
+- 3b (momentum + Select 50) fails on 2010–18 and Europe: the Select overlay is the US-fitted part.
+- Checks: no data errors; mid caps still win without GME; Seoul wins only in 2024–26.
+- Open: deeper drops (−62% mid caps), missing delisted names, a random-pick luck test.
+
+## 2026-11-04 — Momentum is not luck; drop-control rules cost too much (scripts/momentum_checks.py)
+- Beats 96–100% of 200 random-pick runs on every data set.
+- Trend filter (index < 200d → cash), positive-only, 20% volatility target: none keeps the profit
+  on all six sets; trend filter is the worst (whipsaws). Kept plain momentum.
+
+## 2026-11-04 — Momentum ranking variants (scripts/momentum_rank.py)
+- Risk-adjusted, 52-week-high and a 3-per-sector cap all lose profit vs plain momentum on most sets.
+- Blend of 9- and 12-month ranks: better on 4/6, worse on 2010–18 and Europe. Not adopted yet.
+- 3-month look-back: worse than 9 months on 5/6 sets. Rank-weighted stakes beat equal stakes 6/6
+  under a monthly reset, but the reset itself costs vs keeping stayers; net 3/6 without GME.
+- Newcomers sized by rank (stayers kept): 5/6 on the main setting, but 3–4/6 on neighbouring
+  settings. Check neighbours before adopting any single-setting win.
+- Fewer stocks: top 7 ≥ top 10 on 4/6 for both 9 and 12 months, same drops; top 3–5 = deep drops.
+  A bar that sets the number of stocks (absolute gain or share of the leader's gain) doesn't beat a
+  fixed top N; leader-relative bars collapse to ~3 stocks.
+
+## 2026-11-04 — Middle gainers don't beat the top gainers (scripts/momentum_band.py)
+- Next-month excess return rises with the 9-month gain on 5/6 sets (Seoul the exception).
+- Gain caps, gain bands and skipping ranks 1–5/10/20/40 all lose to plain top 10 on most sets.
+- "Buy +50–100%, keep winners" looked 6/6 better, but only through concentration (up to 100% in
+  one stock). With buys capped at 10% it loses 6/6, as do nearby bands. Ruled out.
+- Check: always look at the largest position (`max_w` in `momentum_checks.fast`) when a version
+  holds fewer stocks.
+
+## 2026-11-04 — Momentum survives tax and the missing companies (scripts/momentum_costs.py)
+- 25% yearly tax on net gains, cashed out at the end: still beats buy & hold 6/6; lead ~40% smaller.
+- Missing names put back as failures (2x hit rate for momentum holdings): known failures change
+  almost nothing; "all missing went to zero" still 6/6 (2010–18 a tie); worst case (every failure a
+  full holding) Momentum 10 5/6, Momentum 7 3/6.
+
+## 2026-11-05 — Low volatility: weak alone, a calmer partner for momentum (scripts/lowvol_study.py)
+- Calmest 20/30/50 stocks: beat buy & hold on 1–2/6 only. Momentum within the calmer half: 3/6.
+- 50/50 with Momentum 10: 6/6 vs buy & hold, drops cut (mid caps −47% vs −62%) but half the profit;
+  vs a 50/50 momentum + index mix it trades a little profit for a little less drop. Not adopted.
+
+## 2026-11-05 — Momentum exits (scripts/momentum_exits.py)
+- Fixed stops, profit targets and stop-only exits all lose to the monthly rank exit.
+- Trailing stop 20–30%: smaller drops (mid caps −62% → −32%) for some profit: the calmer option.
+- Rank buffer (keep while in top 15–50): wins most sets but loses the S&P 500 2019–26 at every
+  buffer level; fewer sales. Candidate only.
+
+## 2026-11-05 — Typical rise/drop as target and stop (scripts/momentum_swings.py)
+- Momentum 10 holdings: max rise avg +24% (median +7%), max drop avg −9% (median −6%).
+- Target = avg rise, stop = avg drop: much worse on 6/6 (US +261% vs +739%); either rule alone also
+  loses 6/6. Profit lives in the rare big winners. Do not retry fixed targets/stops on momentum.
+
+## 2026-11-08 — Faster momentum: shorter look-backs, weekly re-picks (scripts/momentum_speed.py)
+- 2 months / weekly: below buy & hold on 6/6, ~200 sales a year. Every shorter look-back and more
+  frequent re-pick is worse than 9 months / monthly on most sets; 1 month loses money (reversal).
+
+## 2026-11-08 — Momentum whipsaw (scripts/momentum_whipsaw.py)
+- ~25% of Momentum 10 sales are bought back within 3 months, ~14% higher on average.
+- No buy-back for 3 months: 5/6 vs plain (US +1208%), but only 2/6 on Momentum 7 and more
+  concentration. Candidate, not proven. Two strikes, smoothing, confirmation: lose. Top-5-only entry:
+  concentration.
+
+## 2026-11-08 — Keep a momentum holding until its trend breaks (scripts/momentum_keep.py)
+- Sell out-of-top-10 holdings only if under a 50/100/200-day average, 3/6-month gain < 0, or 15/25%
+  under the 1-year high: at most 4/6 vs plain, all lose the S&P 500 2019–26; same on Momentum 7.
+- Sold stocks and their replacements do about the same next month; the painful buy-backs are a group
+  seen only in hindsight. Do not retry keep-longer exits without a new idea.
+
+## 2026-11-11 — Momentum + rebound in one bot (scripts/momentum_rebound.py)
+- Bounce = Rebound day pattern (gap up 2%+, close above open), also from a dip / under the 200-day avg.
+- Priority buy for a former holding that bounced (at the re-pick or mid-month), or for any leader that
+  bounced: 1–3 of 6 vs plain; the US gain (+964%) is not backed by the direct check (US −0.9% next month).
+- Not selling a holding that just bounced (top 30): 4/6, 5/6 on Momentum 7, fewer sales, but loses the
+  second half on 5/6. Candidate only, same class as the rank buffer.
+- After a bounce a momentum stock does about as well as on any other day. Do not retry bounce-based
+  entries on momentum without a new idea.
+
+## 2026-11-11 — Momentum: sell in steps, buy back on return (scripts/momentum_fade.py)
+- A holding out of the top 10 sells a part (1/2, 1/3, 1/4) per re-pick; back in the top 10 it buys
+  the part back. With the buy-back: 1–3/6, loses the US every time.
+- Without the buy-back, sold at once below rank 20/30: 4/6 on every nearby setting (US +823%, mid caps
+  +1417%), always loses Tel Aviv and Europe, more sales and concentration. Candidate only.
+- Second study in a row where buying a stock back soon after selling it hurts.
+
+## 2026-11-12 — Momentum: how many stocks, by grade (scripts/momentum_count.py)
+- A 0–100 grade scaled to the leader holds the minimum (3 or 5) almost always: same as top 3/5,
+  loses the US, drops −47% to −56%. z-score bars do vary the count; more stocks lose the US, fewer
+  stocks win more sets with deeper drops. A variable count adds nothing over choosing N. Do not retry.
+
+## 2026-11-12 — Re-pick timing noise (scripts/momentum_timing.py)
+- Shifting the monthly re-pick by 3–15 trading days moves plain Momentum 10 US from +426% to +739%
+  (live timing = the luckiest). Judge any momentum change at all 7 timings, paired with plain.
+- No buy-back for 3 months / sell in steps / both: win at 5+ of 7 timings on only 0–3 of 6 sets.
+  The earlier 4–5/6 results were timing luck. Ruled out.
+
+## 2026-11-14 — Three-market momentum (scripts/momentum_mix.py)
+- Top 20 x (S&P 500, mid caps, Tel Aviv) = 60 stocks: median +459% vs M10 +561%; top 20 dilutes everywhere.
+- Top 10 x 3 markets = 30 stocks: +717% (thirds left alone) / +1022% (reset monthly), beats M10 at 7/7 timings,
+  similar drop. The spread over markets helps; more stocks per market does not. Not live (currency, access, costs).
+- Checks: monthly reset still +1011% after costs; in dollars +1070%. User approved a live paper bot (in progress).
+- 2026-11-15: started live as 'Momentum 3 Markets' (scripts/live_mix.py). Yahoo Tel Aviv data has unit changes (fake x100 / -99% days): skip a Tel Aviv stock with a 60%+ one-day move in the look-back. Do not apply that to US stocks (MRNA was a real jump).
+- Tel Aviv data: repair Yahoo's x100 agorot/shekel switches (rescale history before the switch) instead of dropping the stock. The Wikipedia TA-125 table is years stale; use the 125 largest by market value (yfinance screener).
+- 2026-11-15 luck tests (scripts/luck_tests.py): momentum is not random luck (beats 98-100% of random pickers 6/6), but the US edge is mostly more risk (Sharpe 0.95 vs index 0.93) and a few winners (MU/WDC/NVDA); the mix's edge is diversification (Sharpe 1.17 vs 0.94). Expect less than the backtest.
+
+### 2026-11-18 - Momentum dip swing strategy ruled out (sim timing bug)
+Daily-bar sim let intraday limit buys use slots/cash freed by sales at that day's close (and re-buy the stock just sold) -> +263% to +2380% and 40-110%/yr in 6 markets were artifacts. Honest 5-minute replay: -26% to +51% over 6 years, below SPY. Rule: intraday entries only into slots free at the open; replay fills in time order with 1-cent trade-through. See RESEARCH_SUMMARY 5f.
+
+### 2026-11-18 - Honest short-term bench; 6 more ideas ruled out
+`scripts/swing_lab.py` is the bench for any new short-term idea (open/close fills, 15:50 decisions, cash-at-that-moment, random-stock check). Beating random stocks is necessary, not enough: also must beat equal-weight buy & hold and Momentum 10 on several markets. None of momentum close dip, overnight momentum, turn of month, 52-week-high breakout, weekly losers, IBS did at 0.10%/side.

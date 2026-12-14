@@ -243,7 +243,10 @@ class TradeRepository:
                             self._finish(row, None, "cancelled", now); changed.append(_dict(row))
                         continue
                     if price <= row.stop:
-                        self._finish(row, None, "cancelled", now); changed.append(_dict(row))
+                        # Fell through the entry, then the stop: filled, then stopped out.
+                        row.status = "open"; row.activated_ts = now
+                        row.shares = round(row.stake / row.entry, 4)
+                        self._finish(row, price, "stop_hit", now); changed.append(_dict(row))
                     elif price <= row.entry:
                         row.status = "open"; row.activated_ts = now
                         row.shares = round(row.stake / row.entry, 4); changed.append(_dict(row))
@@ -252,7 +255,8 @@ class TradeRepository:
                     continue
                 reference = row.activated_ts or row.opened_ts
                 if price <= row.stop:
-                    self._finish(row, row.stop, "stop_hit", now); changed.append(_dict(row))
+                    self._finish(row, min(price, row.stop), "stop_hit", now)   # gap = worse fill
+                    changed.append(_dict(row))
                 elif price >= row.target:
                     self._finish(row, row.target, "target_hit", now); changed.append(_dict(row))
                 elif _day_trade_due(row, reference, now):

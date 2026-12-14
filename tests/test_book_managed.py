@@ -102,10 +102,11 @@ def test_a_managed_only_idea_counts_on_its_managed_trade(owner):
 
 
 def test_mark_trades_baseline_unchanged(owner):
-    # Regression: a plain managed=False position still stops out at the stop with
-    # NO spread haircut (mark() closes with the default spread=0.0).
+    # Regression: a plain managed=False position stops out with NO spread haircut
+    # (mark() closes with the default spread=0.0). Since 2026-10-27 the exit is the
+    # price actually seen (13.2), not the stop (13.3).
     vb.open_position(ticker="HHH", trader="me", entry=14.0, stop=13.3, target=14.8,
                      snapshot={"setup": "x"}, now=1_000_000.0, user_id=owner)
     changed = vb.mark("HHH", 13.2, now=1_000_100.0, user_id=owner)
     assert changed[0]["close_reason"] == "stop_hit"
-    assert changed[0]["pnl_pct"] == round((13.3 / 14.0 - 1) * 100, 2)
+    assert changed[0]["pnl_pct"] == round((13.2 / 14.0 - 1) * 100, 2)

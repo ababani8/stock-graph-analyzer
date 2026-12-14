@@ -26,7 +26,7 @@ def test_mark_stop_hit_is_conservative(owner):
     assert len(changed) == 1
     c = changed[0]
     assert c["status"] == "closed" and c["close_reason"] == "stop_hit"
-    assert c["pnl_pct"] == round((13.3 / 14.0 - 1) * 100, 2)   # exits AT the stop
+    assert c["pnl_pct"] == round((13.2 / 14.0 - 1) * 100, 2)   # exits at the price seen
     assert c["pnl_usd"] < 0
 
 
@@ -75,16 +75,27 @@ def test_breakout_that_runs_away_is_missed_not_chased(owner):
     assert changed[0]["close_reason"] == "cancelled"              # never filled
 
 
-def test_breakout_then_failed_collapse_is_cancelled_not_stopped(owner):
-    # Break confirms, then price collapses straight through the stop before any
-    # retest fill — a failed breakout. We were never filled, so it's cancelled,
-    # NOT a stop-loss (that's the loss the throwback model avoids).
+def test_breakout_then_collapse_is_filled_then_stopped(owner):
+    # Break confirms, then price collapses through the stop. To get below the stop it
+    # first fell through the entry, so a real buy order filled on the way down and the
+    # stop then sold it: a loss, not a free cancel (changed 2026-10-27).
     _open(owner, kind="breakout_wait", trigger=14.2, entry=14.2, stop=14.0, target=15.0)
     assert vb.mark("NOK", 14.35, now=1_000_100.0, user_id=owner) == []   # broke out
     changed = vb.mark("NOK", 13.9, now=1_000_150.0, user_id=owner)       # collapses < stop
-    assert changed[0]["status"] == "closed"
-    assert changed[0]["close_reason"] == "cancelled"
-    assert changed[0]["pnl_pct"] == 0.0                           # never held → no loss
+    c = changed[0]
+    assert c["status"] == "closed" and c["close_reason"] == "stop_hit"
+    assert c["exit_price"] == 13.9                                # price actually seen
+    assert c["pnl_pct"] == round((13.9 / 14.2 - 1) * 100, 2)
+    assert c["shares"] > 0
+
+
+def test_stop_gap_fills_at_the_worse_price(owner):
+    # Price is first seen well below the stop (gap down): sell at that price.
+    _open(owner)                                                  # stop 13.3
+    changed = vb.mark("NOK", 12.5, now=1_000_100.0, user_id=owner)
+    assert changed[0]["close_reason"] == "stop_hit"
+    assert changed[0]["exit_price"] == 12.5
+    assert changed[0]["pnl_pct"] == round((12.5 / 14.0 - 1) * 100, 2)
 
 
 def test_pending_cancelled_when_break_never_comes(owner):
